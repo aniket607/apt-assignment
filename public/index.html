@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Orders Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        /* Custom animations for real-time updates */
+        .order-card {
+            transition: all 0.3s ease;
+        }
+        .order-card.new {
+            animation: slideIn 0.5s ease-out;
+        }
+        .order-card.updated {
+            animation: pulse 0.5s ease-out;
+        }
+        .order-card.deleted {
+            animation: slideOut 0.5s ease-out;
+        }
+        
+        @keyframes slideIn {
+            from { transform: translateX(-100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+        
+        @keyframes slideOut {
+            from { transform: translateX(0); opacity: 1; }
+            to { transform: translateX(100%); opacity: 0; }
+        }
+        
+        .status-pending { @apply bg-yellow-100 text-yellow-800; }
+        .status-shipped { @apply bg-blue-100 text-blue-800; }
+        .status-delivered { @apply bg-green-100 text-green-800; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <!-- Header -->
+    <header class="bg-white shadow-sm border-b">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center py-6">
+                <div>
+                    <h1 class="text-3xl font-bold text-gray-900">Real-Time Orders Dashboard</h1>
+                    <p class="text-gray-600 mt-1">Live updates from your order management system</p>
+                </div>
+                <div class="flex items-center space-x-4">
+                    <div id="connectionStatus" class="flex items-center">
+                        <div class="w-3 h-3 rounded-full bg-red-500 mr-2"></div>
+                        <span class="text-sm text-gray-600">Connecting...</span>
+                    </div>
+                    <button id="refreshBtn" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors">
+                        Refresh Orders
+                    </button>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+        <!-- Orders List -->
+        <div class="bg-white rounded-lg shadow-sm border">
+            <div class="px-6 py-4 border-b">
+                <h2 class="text-xl font-semibold text-gray-900">Orders</h2>
+                <p class="text-gray-600 text-sm mt-1">Real-time updates will appear here automatically</p>
+            </div>
+            
+            <!-- Loading State -->
+            <div id="loadingState" class="p-8 text-center">
+                <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                <p class="text-gray-600 mt-2">Loading orders...</p>
+            </div>
+            
+            <!-- Empty State -->
+            <div id="emptyState" class="p-8 text-center hidden">
+                <div class="text-gray-400 mb-4">
+                    <svg class="mx-auto h-12 w-12" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                </div>
+                <h3 class="text-lg font-medium text-gray-900 mb-2">No orders found</h3>
+                <p class="text-gray-600">Add your first order using the form above.</p>
+            </div>
+            
+            <!-- Orders Grid -->
+            <div id="ordersContainer" class="p-6 hidden">
+                <div id="ordersGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <!-- Orders will be dynamically inserted here -->
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Toast Notifications -->
+    <div id="toastContainer" class="fixed top-4 right-4 z-50 space-y-2">
+        <!-- Toast notifications will be dynamically inserted here -->
+    </div>
+
+    <script>
+        // Initialize Socket.IO connection
+        const socket = io();
+        
+        // DOM elements
+        const connectionStatus = document.getElementById('connectionStatus');
+        const refreshBtn = document.getElementById('refreshBtn');
+        const loadingState = document.getElementById('loadingState');
+        const emptyState = document.getElementById('emptyState');
+        const ordersContainer = document.getElementById('ordersContainer');
+        const ordersGrid = document.getElementById('ordersGrid');
+        const toastContainer = document.getElementById('toastContainer');
+        
+        // Connection status management
+        socket.on('connect', () => {
+            updateConnectionStatus(true);
+            showToast('Connected to server', 'success');
+            // Request current orders
+            socket.emit('getOrders');
+        });
+        
+        socket.on('disconnect', () => {
+            console.log('❌ Disconnected from server');
+            updateConnectionStatus(false);
+            showToast('Disconnected from server', 'error');
+        });
+        
+        // Handle orders data
+        socket.on('ordersData', (orders) => {
+            hideLoadingState();
+            renderOrders(orders);
+        });
+        
+        // Handle real-time order updates
+        socket.on('orderUpdate', (data) => {
+            console.log('🔄 Order update received:', data);
+            handleOrderUpdate(data);
+        });
+        
+        // Handle errors
+        socket.on('error', (error) => {
+            console.error('❌ Socket error:', error);
+            showToast(error.message || 'An error occurred', 'error');
+        });
+        
+        // Update connection status UI
+        function updateConnectionStatus(connected) {
+            const statusDot = connectionStatus.querySelector('div');
+            const statusText = connectionStatus.querySelector('span');
+            
+            if (connected) {
+                statusDot.className = 'w-3 h-3 rounded-full bg-green-500 mr-2';
+                statusText.textContent = 'Connected';
+            } else {
+                statusDot.className = 'w-3 h-3 rounded-full bg-red-500 mr-2';
+                statusText.textContent = 'Disconnected';
+            }
+        }
+        
+        // Render orders in the grid
+        function renderOrders(orders) {
+            if (orders.length === 0) {
+                emptyState.classList.remove('hidden');
+                ordersContainer.classList.add('hidden');
+                return;
+            }
+            
+            emptyState.classList.add('hidden');
+            ordersContainer.classList.remove('hidden');
+            
+            ordersGrid.innerHTML = orders.map(order => createOrderCard(order)).join('');
+        }
+        
+        // Create order card HTML
+        function createOrderCard(order) {
+            const statusClass = `status-${order.status}`;
+            const formattedDate = new Date(order.updated_at).toLocaleString();
+            
+            return `
+                <div class="order-card bg-white border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow" data-order-id="${order.id}">
+                    <div class="flex justify-between items-start mb-3">
+                        <h3 class="font-semibold text-gray-900">Order #${order.id}</h3>
+                        <span class="px-2 py-1 rounded-full text-xs font-medium ${statusClass}">
+                            ${order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+                        </span>
+                    </div>
+                    <div class="space-y-2">
+                        <div>
+                            <span class="text-sm text-gray-600">Customer:</span>
+                            <span class="text-sm font-medium text-gray-900" data-field="customer">${order.customer_name}</span>
+                        </div>
+                        <div>
+                            <span class="text-sm text-gray-600">Product:</span>
+                            <span class="text-sm font-medium text-gray-900" data-field="product">${order.product_name}</span>
+                        </div>
+                        <div>
+                            <span class="text-sm text-gray-600">Updated:</span>
+                            <span class="text-sm text-gray-900" data-field="timestamp">${formattedDate}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        
+        
+        // Handle real-time order updates
+        function handleOrderUpdate(data) {
+            const { operation, id, customer_name, product_name, status, updated_at, old_status } = data;
+            
+            switch (operation) {
+                case 'INSERT':
+                    showToast(`New order #${id} added for ${customer_name}`, 'success');
+                    // Refresh orders to show new order
+                    socket.emit('getOrders');
+                    break;
+                    
+                case 'UPDATE':
+                    // Determine what changed and show appropriate message
+                    let updateMessage = '';
+                    if (old_status && old_status !== status) {
+                        updateMessage = `Order #${id} status updated to ${status}`;
+                    } else {
+                        const orderCard = document.querySelector(`[data-order-id="${id}"]`);
+                        if (orderCard) {
+                            const currentCustomer = orderCard.querySelector('span[data-field="customer"]')?.textContent;
+                            const currentProduct = orderCard.querySelector('span[data-field="product"]')?.textContent;
+                            
+                            if (currentCustomer !== customer_name) {
+                                updateMessage = `Order #${id} customer name updated to ${customer_name}`;
+                            } else if (currentProduct !== product_name) {
+                                updateMessage = `Order #${id} product name updated to ${product_name}`;
+                            } else {
+                                updateMessage = `Order #${id} updated`;
+                            }
+                        } else {
+                            updateMessage = `Order #${id} updated`;
+                        }
+                    }
+                    
+                    showToast(updateMessage, 'info');
+                    // Update the specific order card
+                    updateOrderCard(id, { customer_name, product_name, status, updated_at });
+                    break;
+                    
+                case 'DELETE':
+                    showToast(`Order #${id} deleted`, 'warning');
+                    // Remove the order card
+                    removeOrderCard(id);
+                    break;
+            }
+        }
+        
+        // Update specific order card
+        function updateOrderCard(orderId, orderData) {
+            const orderCard = document.querySelector(`[data-order-id="${orderId}"]`);
+            if (orderCard) {
+                orderCard.classList.add('updated');
+                
+                // Update status badge
+                const statusSpan = orderCard.querySelector('span.px-2.py-1.rounded-full');
+                const statusClass = `status-${orderData.status}`;
+                statusSpan.className = `px-2 py-1 rounded-full text-xs font-medium ${statusClass}`;
+                statusSpan.textContent = orderData.status.charAt(0).toUpperCase() + orderData.status.slice(1);
+                
+                // Update customer name
+                const customerSpan = orderCard.querySelector('span[data-field="customer"]');
+                if (customerSpan) {
+                    customerSpan.textContent = orderData.customer_name;
+                }
+                
+                // Update product name
+                const productSpan = orderCard.querySelector('span[data-field="product"]');
+                if (productSpan) {
+                    productSpan.textContent = orderData.product_name;
+                }
+                
+                // Update timestamp
+                const timestampSpan = orderCard.querySelector('span[data-field="timestamp"]');
+                if (timestampSpan) {
+                    timestampSpan.textContent = new Date(orderData.updated_at).toLocaleString();
+                }
+                
+                // Remove animation class after animation completes
+                setTimeout(() => {
+                    orderCard.classList.remove('updated');
+                }, 500);
+            }
+        }
+        
+        // Remove order card
+        function removeOrderCard(orderId) {
+            const orderCard = document.querySelector(`[data-order-id="${orderId}"]`);
+            if (orderCard) {
+                orderCard.classList.add('deleted');
+                setTimeout(() => {
+                    orderCard.remove();
+                    // Check if we need to show empty state
+                    if (ordersGrid.children.length === 0) {
+                        ordersContainer.classList.add('hidden');
+                        emptyState.classList.remove('hidden');
+                    }
+                }, 500);
+            }
+        }
+        
+        // Hide loading state
+        function hideLoadingState() {
+            loadingState.classList.add('hidden');
+        }
+        
+        
+        // Show toast notification
+        function showToast(message, type = 'info') {
+            const toast = document.createElement('div');
+            const bgColor = {
+                'success': 'bg-green-500',
+                'error': 'bg-red-500',
+                'warning': 'bg-yellow-500',
+                'info': 'bg-blue-500'
+            }[type];
+            
+            toast.className = `${bgColor} text-white px-4 py-2 rounded-lg shadow-lg transform transition-all duration-300 translate-x-full`;
+            toast.textContent = message;
+            
+            toastContainer.appendChild(toast);
+            
+            // Animate in
+            setTimeout(() => {
+                toast.classList.remove('translate-x-full');
+            }, 100);
+            
+            // Auto remove after 3 seconds
+            setTimeout(() => {
+                toast.classList.add('translate-x-full');
+                setTimeout(() => {
+                    toast.remove();
+                }, 300);
+            }, 3000);
+        }
+        
+        
+        // Refresh button handler
+        refreshBtn.addEventListener('click', () => {
+            loadingState.classList.remove('hidden');
+            ordersContainer.classList.add('hidden');
+            emptyState.classList.add('hidden');
+            
+            socket.emit('getOrders');
+            showToast('Refreshing orders...', 'info');
+        });
+        
+    </script>
+</body>
+</html>
